@@ -130,6 +130,58 @@
       </span>
     </template>
   </el-dialog>
+
+  <el-dialog v-model="fretSettings.visible" title="指板设置" width="min(520px, calc(100vw - 32px))">
+    <div class="fret-form">
+      <div class="fret-form-item">
+        <div class="fret-label">调弦预设</div>
+        <el-select v-model="fretSettings.preset" aria-label="调弦预设" @change="applyTuningPreset">
+          <el-option v-for="preset in TUNING_PRESETS" :key="preset.id" :label="preset.label" :value="preset.id" />
+        </el-select>
+      </div>
+      <div class="fret-form-item">
+        <div class="fret-label">弦音（高音弦到低音弦）</div>
+        <el-input
+          v-model="fretSettings.tuning"
+          aria-label="自定义调弦音高"
+          placeholder="E4 B3 G3 D3 A2 E2"
+          @input="fretSettings.preset = 'custom'"
+        />
+      </div>
+      <div class="fret-settings-grid">
+        <div class="fret-form-item">
+          <div class="fret-label">变调夹</div>
+          <el-select v-model="fretSettings.capo" aria-label="变调夹品位">
+            <el-option v-for="fret in 13" :key="fret - 1" :label="fret === 1 ? '不使用' : `${fret - 1} 品`" :value="fret - 1" />
+          </el-select>
+        </div>
+        <div class="fret-form-item">
+          <div class="fret-label">调性偏好</div>
+          <el-select v-model="fretSettings.key" aria-label="乐理识别调性">
+            <el-option v-for="keyOption in KEY_OPTIONS" :key="keyOption.value" :label="keyOption.label" :value="keyOption.value" />
+          </el-select>
+        </div>
+      </div>
+      <div class="fret-form-item">
+        <div class="fret-label">首格品位</div>
+        <el-radio-group v-model="fretSettings.startFret" aria-label="指板首格品位">
+          <el-radio-button :value="0">包含空弦</el-radio-button>
+          <el-radio-button :value="1">从 1 品开始</el-radio-button>
+        </el-radio-group>
+      </div>
+      <div class="fret-form-item">
+        <div class="fret-label">指板方向</div>
+        <el-radio-group v-model="fretSettings.view" aria-label="指板方向">
+          <el-radio-button value="right">右手视图</el-radio-button>
+          <el-radio-button value="left">左手视图</el-radio-button>
+        </el-radio-group>
+      </div>
+    </div>
+    <template #footer>
+      <el-button @click="fretSettings.visible = false">取消</el-button>
+      <el-button type="primary" @click="confirmFretSettings">应用设置</el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <script setup>
@@ -142,151 +194,16 @@ import { MdEditor, NormalToolbar, config } from 'md-editor-v3';
 import 'md-editor-v3/lib/style.css';
 
 import { exportSingleMarkdown, exportToPdf } from '@/utils/export';
-import { playGuitarNote } from '@/utils/audio';
-import { analyzeFretboard, resolveStringBaseMidi } from '@/utils/musicTheory';
+import {
+  findTuningPreset,
+  KEY_OPTIONS,
+  parseTuning,
+  replaceFretboardBlock,
+  serializeFretboard,
+  TUNING_PRESETS
+} from '@/utils/fretboard';
 import '@/components/preview/alphatab-element.js';
-
-const escapeMarkup = value => String(value ?? '').replace(/[&<>"']/g, character => ({
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;'
-})[character]);
-
-// ==========================================
-// 高级前端 SVG 指板生成器 (含智能乐理分析面板)
-// ==========================================
-class FretboardElement extends HTMLElement {
-  static get observedAttributes() { return ['data-board']; }
-  connectedCallback() { this.renderSVG(); }
-  attributeChangedCallback(name, oldValue, newValue) {
-    if (name === 'data-board' && oldValue !== newValue) this.renderSVG();
-  }
-
-  static parseMarker(val) {
-    if (!val) return null;
-    val = val.trim();
-    const colorMap = { R: '#F56C6C', B: '#409EFF', G: '#67C23A', Y: '#E6A23C', P: '#9266F9' };
-    const regex = /^([RBGYP])?([\[\(])(.*?)([\]\)])$/;
-    const match = val.match(regex);
-    
-    if (match) {
-      return {
-        text: match[3],
-        color: match[1] ? colorMap[match[1]] : 'var(--el-color-primary)',
-        shape: match[2] === '[' ? 'square' : 'circle'
-      };
-    }
-    return { text: val, color: 'var(--el-color-primary)', shape: 'circle' };
-  }
-
-  renderSVG() {
-    const rawData = decodeURIComponent(this.getAttribute('data-board') || '');
-    const lines = rawData.trim().split('\n').map(l => l.trim()).filter(l => l);
-    if (lines.length === 0) return;
-
-    const parsedLines = lines.map(line => {
-      const firstPipe = line.indexOf('|');
-      if (firstPipe === -1) return { name: '', frets: [] };
-      const name = line.substring(0, firstPipe).trim();
-      let fretsStr = line.substring(firstPipe + 1).trim();
-      if (fretsStr.endsWith('|')) fretsStr = fretsStr.slice(0, -1);
-      return { name, frets: fretsStr.split('|').map(f => f.replace(/-/g, '').trim()) };
-    }).map((line, index, allLines) => ({
-      ...line,
-      baseMidi: resolveStringBaseMidi(line.name, index, allLines.length)
-    }));
-
-    const numStrings = parsedLines.length;
-    const numFrets = Math.max(...parsedLines.map(l => l.frets.length));
-    const stringSpacing = 24, fretSpacing = 50, paddingX = 40, paddingY = 35; 
-    const width = numFrets * fretSpacing + paddingX * 2;
-    const height = (numStrings - 1) * stringSpacing + paddingY * 2;
-
-    let svg = `<svg width="${width}" height="${height}" viewBox="-${paddingX} -${paddingY} ${width} ${height}" xmlns="http://www.w3.org/2000/svg">`;
-    
-    for (let i = 0; i < numStrings; i++) {
-      const y = i * stringSpacing;
-      svg += `<text x="-15" y="${y + 5}" font-family="monospace" font-size="14" font-weight="bold" fill="var(--el-text-color-regular)" text-anchor="end">${escapeMarkup(parsedLines[i].name)}</text>`;
-      svg += `<line x1="0" y1="${y}" x2="${numFrets * fretSpacing}" y2="${y}" stroke="var(--el-border-color-darker)" stroke-width="${i > (numStrings / 2 - 1) ? 2 : 1}" />`;
-    }
-    for (let j = 0; j <= numFrets; j++) {
-      const x = j * fretSpacing;
-      svg += `<line x1="${x}" y1="0" x2="${x}" y2="${(numStrings - 1) * stringSpacing}" stroke="var(--el-border-color-darker)" stroke-width="${j === 0 ? 4 : 2}" />`;
-    }
-    for (let j = 0; j < numFrets; j++) {
-      if ([3, 5, 7, 9, 12, 15, 17, 19, 21, 24].includes(j + 1)) {
-        svg += `<text x="${j * fretSpacing + fretSpacing / 2}" y="${(numStrings - 1) * stringSpacing + 26}" font-family="sans-serif" font-size="12" font-weight="bold" fill="var(--el-text-color-secondary)" text-anchor="middle">${j + 1}</text>`;
-      }
-    }
-    
-    for (let i = 0; i < numStrings; i++) {
-      for (let j = 0; j < parsedLines[i].frets.length; j++) {
-        const markerVal = parsedLines[i].frets[j];
-        if (markerVal) {
-          const x = j * fretSpacing + fretSpacing / 2;
-          const y = i * stringSpacing;
-          const parsed = FretboardElement.parseMarker(markerVal);
-          
-          if (parsed.shape === 'square') {
-            svg += `<rect x="${x - 11}" y="${y - 11}" width="22" height="22" rx="4" fill="${parsed.color}" />`;
-          } else {
-            svg += `<circle cx="${x}" cy="${y}" r="11" fill="${parsed.color}" />`;
-          }
-          svg += `<text x="${x}" y="${y + 4}" font-family="sans-serif" font-size="12" font-weight="bold" fill="#ffffff" text-anchor="middle">${escapeMarkup(parsed.text)}</text>`;
-        }
-      }
-    }
-    
-    svg += `<g class="interaction-layer">`;
-    for (let i = 0; i < numStrings; i++) {
-      for (let j = 0; j < numFrets; j++) {
-        const ariaLabel = `${parsedLines[i].name || `第 ${i + 1} 弦`}，第 ${j + 1} 品`;
-        svg += `<rect class="fret-zone" x="${j * fretSpacing}" y="${i * stringSpacing - stringSpacing / 2}" width="${fretSpacing}" height="${stringSpacing}" data-string="${i}" data-fret="${j}" tabindex="0" role="button" aria-label="${escapeMarkup(ariaLabel)}" />`;
-      }
-    }
-    svg += `</g></svg>`;
-
-    // 调用乐理算法实时分析当前指板上的和弦与音阶
-    const analysis = analyzeFretboard(parsedLines);
-    let analysisHtml = '';
-    if (analysis.notes.length > 0) {
-      analysisHtml = `
-        <div class="fret-analysis-panel">
-          <div class="analysis-row"><strong>包含音名:</strong> ${escapeMarkup(analysis.notes.join(', '))}</div>
-          ${analysis.chords.length > 0 ? `<div class="analysis-row chord"><strong>识别和弦:</strong> ${escapeMarkup(analysis.chords.join(' / '))}</div>` : ''}
-          ${analysis.scales.length > 0 ? `<div class="analysis-row scale"><strong>匹配音阶:</strong> ${escapeMarkup(analysis.scales.join(' / '))}</div>` : ''}
-        </div>
-      `;
-    }
-    
-    this.innerHTML = `<div class="fretboard-card">${svg}${analysisHtml}</div>`;
-
-    const activateFret = target => {
-      const rect = target.closest?.('.fret-zone');
-      if (!rect) return;
-      const sIdx = Number(rect.getAttribute('data-string'));
-      const fIdx = Number(rect.getAttribute('data-fret'));
-      const stringData = parsedLines[sIdx];
-      playGuitarNote(stringData.baseMidi, fIdx + 1);
-      this.dispatchEvent(new CustomEvent('fret-click', {
-        bubbles: true,
-        composed: true,
-        detail: { sIdx, fIdx, currentVal: stringData.frets[fIdx] || '', rawData, parsedLines }
-      }));
-    };
-
-    const interactionLayer = this.querySelector('.interaction-layer');
-    interactionLayer?.addEventListener('click', event => activateFret(event.target));
-    interactionLayer?.addEventListener('keydown', event => {
-      if (event.key !== 'Enter' && event.key !== ' ') return;
-      event.preventDefault();
-      activateFret(event.target);
-    });
-  }
-}
-if (typeof window !== 'undefined' && !customElements.get('svg-fretboard')) customElements.define('svg-fretboard', FretboardElement);
+import '@/components/preview/fretboard-element.js';
 
 let mdConfigured = false;
 if (!mdConfigured) {
@@ -301,7 +218,10 @@ if (!mdConfigured) {
       };
       mdit.renderer.rules.fence = function (tokens, idx, options, env, self) {
         if (tokens[idx].info && tokens[idx].info.trim().toLowerCase() === 'fretboard') {
-          return `<svg-fretboard data-board="${encodeURIComponent(tokens[idx].content)}"></svg-fretboard>`;
+          const blockIndex = tokens.slice(0, idx).filter(token => (
+            token.type === 'fence' && token.info?.trim().toLowerCase() === 'fretboard'
+          )).length;
+          return `<svg-fretboard data-block-index="${blockIndex}" data-board="${encodeURIComponent(tokens[idx].content)}"></svg-fretboard>`;
         }
         if (tokens[idx].info && tokens[idx].info.trim().toLowerCase() === 'alphatex') {
           return `<alpha-tab-score data-tex="${encodeURIComponent(tokens[idx].content)}"></alpha-tab-score>`;
@@ -434,18 +354,30 @@ const insertTemplate = template => {
   scheduleSave();
 };
 
-const handleInsertFretboard = () => insertTemplate(`\n\`\`\`fretboard\ne |---|---|---|---|---|---|---|---|---|---|---|---|\nB |---|---|---|---|---|---|---|---|---|---|---|---|\nG |---|---|---|---|---|---|---|---|---|---|---|---|\nD |---|---|---|---|---|---|---|---|---|---|---|---|\nA |---|---|---|---|---|---|---|---|---|---|---|---|\nE |---|---|---|---|---|---|---|---|---|---|---|---|\n\`\`\`\n`);
+const handleInsertFretboard = () => insertTemplate(`\n\`\`\`fretboard\n@tuning E4 B3 G3 D3 A2 E2\n@capo 0\n@start 0\n@view right\n@key auto\ne |---|---|---|---|---|---|---|---|---|---|---|---|---|\nB |---|---|---|---|---|---|---|---|---|---|---|---|---|\nG |---|---|---|---|---|---|---|---|---|---|---|---|---|\nD |---|---|---|---|---|---|---|---|---|---|---|---|---|\nA |---|---|---|---|---|---|---|---|---|---|---|---|---|\nE |---|---|---|---|---|---|---|---|---|---|---|---|---|\n\`\`\`\n`);
 
 const handleInsertAlphaTab = () => insertTemplate(`\n\`\`\`alphatex\n\\title "练习片段"\n\\tempo 80\n.\n:4 0.6 2.5 2.4 | 0.6 3.5 2.4\n\`\`\`\n`);
 
 const fretDialog = ref({
-  visible: false, sIdx: 0, fIdx: 0, text: '', color: 'default', shape: 'circle', originalText: '', rawData: '', parsedLines: []
+  visible: false, sIdx: 0, fIdx: 0, text: '', color: 'default', shape: 'circle', originalText: '', blockIndex: 0, model: null
+});
+
+const fretSettings = ref({
+  visible: false,
+  preset: 'standard',
+  tuning: TUNING_PRESETS[0].tuning,
+  capo: 0,
+  startFret: 0,
+  view: 'right',
+  key: 'auto',
+  blockIndex: 0,
+  model: null
 });
 
 const onFretClick = (e) => {
   const detail = e.detail;
   if (!detail) return;
-  const sIdx = detail.sIdx, fIdx = detail.fIdx, currentVal = detail.currentVal, rawData = detail.rawData, parsedLines = detail.parsedLines;
+  const { sIdx, fIdx, currentVal, blockIndex, model } = detail;
   
   let text = currentVal, color = 'default', shape = 'circle';
   const match = currentVal.match(/^([RBGYP])?([\[\(])(.*?)([\]\)])$/);
@@ -455,11 +387,12 @@ const onFretClick = (e) => {
     text = match[3];
   }
 
-  fretDialog.value = { visible: true, sIdx, fIdx, text, color, shape, originalText: currentVal, rawData, parsedLines };
+  fretDialog.value = { visible: true, sIdx, fIdx, text, color, shape, originalText: currentVal, blockIndex, model };
 };
 
 const confirmFretMarker = () => {
-  let { sIdx, fIdx, text, color, shape, rawData, parsedLines } = fretDialog.value;
+  let { sIdx, fIdx, text, color, shape, blockIndex, model } = fretDialog.value;
+  if (!model?.strings?.[sIdx]) return;
   text = text.trim().slice(0, 12);
   let newValue = '';
   
@@ -474,15 +407,9 @@ const confirmFretMarker = () => {
     }
   }
 
-  parsedLines[sIdx].frets[fIdx] = newValue;
-  const maxNameLen = Math.max(...parsedLines.map(p => p.name.length), 1);
-  const newText = parsedLines.map(p => {
-    const namePart = p.name.padStart(maxNameLen, ' ');
-    const fretsPart = p.frets.map(f => f ? `-${f}-` : '---').join('|');
-    return `${namePart} |${fretsPart}|`;
-  }).join('\n') + '\n';
-
-  localForm.value.content = localForm.value.content.replace(rawData.trim(), newText.trim());
+  while (model.strings[sIdx].frets.length <= fIdx) model.strings[sIdx].frets.push('');
+  model.strings[sIdx].frets[fIdx] = newValue;
+  localForm.value.content = replaceFretboardBlock(localForm.value.content, blockIndex, serializeFretboard(model));
   fretDialog.value.visible = false;
   scheduleSave();
 };
@@ -490,6 +417,63 @@ const confirmFretMarker = () => {
 const clearFretMarker = () => {
   fretDialog.value.text = '';
   confirmFretMarker();
+};
+
+const onFretboardSettings = event => {
+  const detail = event.detail;
+  if (!detail?.model) return;
+  const model = detail.model;
+  const tuning = model.config.tuning;
+  fretSettings.value = {
+    visible: true,
+    preset: findTuningPreset(tuning),
+    tuning,
+    capo: model.config.capo,
+    startFret: model.config.startFret,
+    view: model.config.view,
+    key: model.config.key,
+    blockIndex: detail.blockIndex,
+    model
+  };
+};
+
+const applyTuningPreset = presetId => {
+  const preset = TUNING_PRESETS.find(item => item.id === presetId);
+  if (preset?.tuning) fretSettings.value.tuning = preset.tuning;
+};
+
+const confirmFretSettings = () => {
+  const settings = fretSettings.value;
+  const tuningNotes = parseTuning(settings.tuning);
+  const stringCount = settings.model?.strings?.length || 0;
+  if (tuningNotes.length !== stringCount || tuningNotes.some(note => !note)) {
+    ElMessage.error(`请输入 ${stringCount} 个有效音高，例如 E4 B3 G3 D3 A2 E2`);
+    return;
+  }
+
+  const model = settings.model;
+  model.config = {
+    ...model.config,
+    tuning: tuningNotes.map(note => note.token).join(' '),
+    tuningTokens: tuningNotes.map(note => note.token),
+    capo: settings.capo,
+    startFret: settings.startFret,
+    view: settings.view,
+    key: settings.key
+  };
+  model.strings.forEach((stringData, index) => {
+    stringData.displayName = tuningNotes[index].name;
+    stringData.tuningToken = tuningNotes[index].token;
+    stringData.baseMidi = tuningNotes[index].midi;
+  });
+  localForm.value.content = replaceFretboardBlock(
+    localForm.value.content,
+    settings.blockIndex,
+    serializeFretboard(model)
+  );
+  fretSettings.value.visible = false;
+  scheduleSave();
+  ElMessage.success('指板设置已更新');
 };
 
 const handleExportSingle = async (command) => {
@@ -534,11 +518,13 @@ const handlePageHide = () => {
 
 onMounted(() => {
   window.addEventListener('fret-click', onFretClick);
+  window.addEventListener('fretboard-settings', onFretboardSettings);
   window.addEventListener('pagehide', handlePageHide);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener('fret-click', onFretClick);
+  window.removeEventListener('fretboard-settings', onFretboardSettings);
   window.removeEventListener('pagehide', handlePageHide);
   persistPendingSave().catch(() => undefined);
 });
@@ -652,6 +638,12 @@ button.save-status.is-error {
   font-weight: 600;
 }
 
+.fret-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
 :deep(.md-editor-code:has(svg-fretboard)),
 :deep(.md-editor-code:has(alpha-tab-score)) {
   background: transparent !important;
@@ -692,6 +684,10 @@ button.save-status.is-error {
     width: 120px;
   }
 
+  .fret-settings-grid {
+    grid-template-columns: 1fr;
+  }
+
   .meta-row > :deep(.el-select:nth-child(2)) {
     min-width: 160px;
     flex: 1;
@@ -702,14 +698,112 @@ button.save-status.is-error {
 <style>
 .fretboard-card {
   position: relative;
-  display: inline-block;
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
   margin: 16px 0;
   padding: 16px;
-  overflow-x: auto;
   border: 1px solid var(--app-border);
   border-radius: 6px;
   background: var(--app-surface);
   box-shadow: var(--app-shadow-sm);
+}
+
+.fretboard-toolbar,
+.fretboard-meta {
+  display: flex;
+  align-items: center;
+}
+
+.fretboard-toolbar {
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+
+.fretboard-meta {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.fretboard-meta-item {
+  padding: 3px 7px;
+  border: 1px solid var(--app-border);
+  border-radius: 4px;
+  color: var(--app-text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.fretboard-settings-button {
+  min-width: 88px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 6px;
+  background: var(--app-surface);
+  color: var(--el-color-primary);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.fretboard-settings-button:hover {
+  background: var(--el-color-primary-light-9);
+}
+
+.fretboard-settings-button:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--app-focus-ring) 45%, transparent);
+  outline-offset: 2px;
+}
+
+.fretboard-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+}
+
+.fretboard-svg {
+  display: block;
+  min-width: max-content;
+}
+
+.fretboard-string,
+.fretboard-fret {
+  stroke: var(--el-border-color-darker);
+}
+
+.fretboard-string-label {
+  fill: var(--el-text-color-regular);
+  font-family: monospace;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.fretboard-fret-label {
+  fill: var(--el-text-color-secondary);
+  font-family: sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.fretboard-marker-label {
+  fill: #ffffff;
+  font-family: sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.fretboard-warning,
+.fretboard-empty {
+  padding: 10px 12px;
+  border-left: 3px solid var(--el-color-warning);
+  background: var(--el-color-warning-light-9);
+  color: var(--el-text-color-primary);
+  font-size: 13px;
 }
 
 .fret-zone {
@@ -719,7 +813,7 @@ button.save-status.is-error {
 }
 
 .fret-zone:hover,
-.fret-zone:focus {
+.fret-zone:focus-visible {
   fill: var(--el-color-primary);
   opacity: 0.18;
   outline: none;
@@ -734,15 +828,19 @@ button.save-status.is-error {
   color: var(--el-text-color-regular);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 8px;
+  line-height: 1.5;
 }
 .analysis-row.chord {
   color: var(--el-color-warning);
-  font-weight: 600;
 }
 .analysis-row.scale {
   color: var(--el-color-success);
-  font-weight: 600;
+}
+
+.analysis-row.is-primary strong {
+  font-size: 14px;
+  font-weight: 700;
 }
 
 .alpha-tab-score {
@@ -765,6 +863,7 @@ button.save-status.is-error {
   display: grid;
   min-height: 140px;
   padding: 24px;
+  gap: 12px;
   place-items: center;
   color: #5f6368;
   text-align: center;
@@ -772,5 +871,59 @@ button.save-status.is-error {
 
 .alpha-tab-status.is-error {
   color: #b42318;
+}
+
+.alpha-tab-status-message {
+  font-weight: 600;
+}
+
+.alpha-tab-error-source {
+  width: 100%;
+  max-height: 220px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid #d0d5dd;
+  border-radius: 4px;
+  background: #f8f9fa;
+  color: #344054;
+  font: 12px/1.6 monospace;
+  text-align: left;
+  white-space: pre;
+}
+
+.alpha-tab-retry {
+  min-width: 96px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid #b42318;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #b42318;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.alpha-tab-retry:focus-visible {
+  outline: 3px solid color-mix(in srgb, #b42318 35%, transparent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 767px) {
+  .fretboard-card {
+    padding: 12px;
+  }
+
+  .fretboard-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .fretboard-settings-button {
+    width: 100%;
+  }
 }
 </style>

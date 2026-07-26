@@ -21,7 +21,7 @@ describe('fretboard theory analysis', () => {
       markedNote(66)  // G
     ]);
 
-    expect(result.scales).toContain('A Minor Pentatonic (小调五声)');
+    expect(result.scales).toContain('A 小调五声音阶');
   });
 
   it('includes the bass note when recognizing an inversion', () => {
@@ -32,5 +32,27 @@ describe('fretboard theory analysis', () => {
     ]);
 
     expect(result.chords).toContain('C/E');
+  });
+
+  it('applies capo transposition before analyzing marked notes', () => {
+    const result = analyzeFretboard([
+      markedNote(50), // D# with fret one, raised to E by capo one
+      markedNote(55), // G -> A
+      markedNote(59)  // C -> C#
+    ], { capo: 1 });
+
+    expect(result.notes).toEqual(['C#', 'E', 'A']);
+    expect(result.chords).toContain('A/C#');
+  });
+
+  it('recognizes marked open strings when the board starts at fret zero', () => {
+    const result = analyzeFretboard([
+      markedNote(60),
+      markedNote(64),
+      markedNote(67)
+    ], { startFret: 0 });
+
+    expect(result.chords).toContain('C');
+    expect(result.chordDetails[0]).toMatchObject({ label: '大三和弦', exactMatch: true });
   });
 });

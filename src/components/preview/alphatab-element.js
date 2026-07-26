@@ -9,6 +9,8 @@ class AlphaTabScoreElement extends HTMLElement {
     super();
     this.api = null;
     this.observer = null;
+    this.resizeObserver = null;
+    this.renderFrame = null;
     this.isLoading = false;
     this.pendingSource = '';
   }
@@ -34,6 +36,10 @@ class AlphaTabScoreElement extends HTMLElement {
   disconnectedCallback() {
     this.observer?.disconnect();
     this.observer = null;
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    if (this.renderFrame) cancelAnimationFrame(this.renderFrame);
+    this.renderFrame = null;
     this.api?.destroy();
     this.api = null;
   }
@@ -52,13 +58,60 @@ class AlphaTabScoreElement extends HTMLElement {
     }
   }
 
-  renderStatus(message, state) {
+  formatError(error) {
+    const message = error?.message || '曲谱解析失败，请检查 AlphaTex 语法';
+    const line = error?.line ?? error?.position?.line ?? message.match(/line\s+(\d+)/i)?.[1];
+    const column = error?.column ?? error?.position?.column ?? message.match(/column\s+(\d+)/i)?.[1];
+    const location = line ? `（第 ${line} 行${column ? `，第 ${column} 列` : ''}）` : '';
+    return `${message}${location}`;
+  }
+
+  renderStatus(message, state, options = {}) {
     this.replaceChildren();
     const status = document.createElement('div');
     status.className = `alpha-tab-status is-${state}`;
-    status.textContent = message;
     status.setAttribute('role', state === 'error' ? 'alert' : 'status');
+    const summary = document.createElement('div');
+    summary.className = 'alpha-tab-status-message';
+    summary.textContent = message;
+    status.append(summary);
+
+    if (options.source) {
+      const source = document.createElement('pre');
+      source.className = 'alpha-tab-error-source';
+      source.textContent = options.source
+        .split('\n')
+        .map((line, index) => `${String(index + 1).padStart(3, ' ')} | ${line}`)
+        .join('\n');
+      status.append(source);
+    }
+
+    if (options.retry) {
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'alpha-tab-retry';
+      retry.textContent = '重新加载';
+      retry.addEventListener('click', () => this.load());
+      status.append(retry);
+    }
     this.append(status);
+  }
+
+  observeResize() {
+    if (!('ResizeObserver' in window) || !this.api) return;
+    let previousWidth = Math.round(this.getBoundingClientRect().width);
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = new ResizeObserver(entries => {
+      const nextWidth = Math.round(entries[0]?.contentRect?.width || 0);
+      if (!nextWidth || Math.abs(nextWidth - previousWidth) < 2) return;
+      previousWidth = nextWidth;
+      if (this.renderFrame) cancelAnimationFrame(this.renderFrame);
+      this.renderFrame = requestAnimationFrame(() => {
+        this.renderFrame = null;
+        this.api?.render?.();
+      });
+    });
+    this.resizeObserver.observe(this);
   }
 
   async load() {
@@ -67,6 +120,8 @@ class AlphaTabScoreElement extends HTMLElement {
     this.renderStatus('正在加载曲谱...', 'loading');
 
     try {
+      const source = this.getSource();
+      if (!source.trim()) throw new Error('AlphaTex 内容为空');
       const renderer = document.createElement('div');
       renderer.className = 'alpha-tab-renderer';
       this.replaceChildren(renderer);
@@ -86,17 +141,21 @@ class AlphaTabScoreElement extends HTMLElement {
         });
       });
       this.api.error?.on?.(error => {
+        this.resizeObserver?.disconnect();
+        this.resizeObserver = null;
         this.api?.destroy();
         this.api = null;
-        this.renderStatus(error?.message || '曲谱解析失败，请检查 AlphaTex 语法', 'error');
+        this.isLoading = false;
+        this.renderStatus(this.formatError(error), 'error', { source: this.pendingSource || source, retry: true });
         finishRender?.();
       });
-      this.pendingSource = this.getSource();
+      this.pendingSource = source;
       this.api.tex(this.pendingSource);
       await renderComplete;
+      if (this.api) this.observeResize();
     } catch (error) {
       this.api = null;
-      this.renderStatus(error?.message || '曲谱加载失败', 'error');
+      this.renderStatus(this.formatError(error), 'error', { source: this.getSource(), retry: true });
     } finally {
       this.isLoading = false;
     }
