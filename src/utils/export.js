@@ -39,6 +39,32 @@ export const exportAllMarkdown = async (notes) => {
   await saveBlob(content, '吉他学习笔记_全集.zip');
 };
 
+export const exportFullBackup = async notes => {
+  const { default: JSZip } = await import('jszip');
+  const zip = new JSZip();
+  const exportedAt = new Date().toISOString();
+  const manifest = {
+    format: 'guitar-learning-notes-backup',
+    version: 1,
+    storageSchemaVersion: 2,
+    exportedAt,
+    noteCount: notes.length,
+    notes
+  };
+
+  zip.file('manifest.json', JSON.stringify(manifest, null, 2));
+  zip.file('README.txt', [
+    '吉他学习笔记完整备份',
+    `导出时间: ${exportedAt}`,
+    `笔记数量: ${notes.length}`,
+    '',
+    '请在“吉他学习笔记”的导入入口中选择此文件进行恢复。'
+  ].join('\n'));
+
+  const content = await zip.generateAsync({ type: 'blob' });
+  await saveBlob(content, `吉他学习笔记_完整备份_${exportedAt.slice(0, 10)}.guitar-notes.zip`);
+};
+
 export const exportToPdf = async (element, filename) => {
   if (!element) throw new Error('未找到目标渲染区域');
 

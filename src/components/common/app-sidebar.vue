@@ -56,6 +56,7 @@
             <el-dropdown-menu>
               <el-dropdown-item command="md">全部导出为 Markdown (ZIP)</el-dropdown-item>
               <el-dropdown-item command="pdf">全部导出为 PDF</el-dropdown-item>
+              <el-dropdown-item command="backup" divided>完整备份（可恢复）</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
@@ -115,7 +116,16 @@
           </el-dropdown-menu>
         </template>
       </el-dropdown>
-      <span class="local-label">仅保存在此浏览器</span>
+      <el-tooltip :content="storageTooltip" placement="top" :show-after="500">
+        <span
+          class="local-label"
+          :class="{ 'is-warning': noteStore.storageHealth?.usageRatio >= 0.8 }"
+          role="status"
+          aria-live="polite"
+        >
+          {{ noteStore.storageStatusText }}
+        </span>
+      </el-tooltip>
     </footer>
 
     <div
@@ -135,12 +145,12 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { Close, Download, Monitor, Moon, Plus, Refresh, Search, Sunny, Upload, Warning } from '@element-plus/icons-vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { useNoteStore } from '@/stores/noteStore';
 import { useUiStore } from '@/stores/uiStore';
-import { exportAllMarkdown, exportToPdf } from '@/utils/export';
+import { exportAllMarkdown, exportFullBackup, exportToPdf } from '@/utils/export';
 import { processImportFile } from '@/utils/import';
 import NoteList from '../notes/note-list.vue';
 
@@ -170,6 +180,29 @@ const themeIcon = computed(() => ({
   light: Sunny,
   dark: Moon
 })[uiStore.themePreference]);
+
+const formatBytes = value => {
+  if (!Number.isFinite(value)) return '未知';
+  if (value < 1024 * 1024) return `${Math.round(value / 1024)} KB`;
+  return `${(value / 1024 / 1024).toFixed(1)} MB`;
+};
+
+const storageTooltip = computed(() => {
+  const health = noteStore.storageHealth;
+  if (!health?.supported) return '笔记只保存在当前浏览器，请定期导出备份';
+  const usage = `${formatBytes(health.usage)} / ${formatBytes(health.quota)}`;
+  return health.persisted
+    ? `浏览器已授予持久存储，当前使用 ${usage}`
+    : `当前使用 ${usage}；浏览器仍可能在空间紧张时清理数据，请定期备份`;
+});
+
+watch(() => noteStore.recoveredDraftCount, count => {
+  if (count > 0) ElMessage.success(`已恢复 ${count} 篇未完成保存的笔记`);
+});
+
+watch(() => noteStore.crossTabNotice, notice => {
+  if (notice) ElMessage.info(notice);
+});
 
 const handleCreateNote = async () => {
   busyAction.value = 'create';
@@ -219,10 +252,21 @@ const onFileSelected = async event => {
       ElMessage.warning('未在文件中找到有效的 Markdown 笔记');
       return;
     }
-    await noteStore.createNotesBatch(importedNotes);
-    ElMessage.success(`成功导入 ${importedNotes.length} 篇笔记`);
+    if (importedNotes.backupMetadata) {
+      await ElMessageBox.confirm(
+        `完整备份包含 ${importedNotes.length} 篇笔记，恢复后将替换当前全部笔记。`,
+        '恢复完整备份',
+        { confirmButtonText: '确认恢复', cancelButtonText: '取消', type: 'warning' }
+      );
+      await noteStore.replaceAllNotes(importedNotes);
+      ElMessage.success(`已从完整备份恢复 ${importedNotes.length} 篇笔记`);
+    } else {
+      await noteStore.createNotesBatch(importedNotes);
+      ElMessage.success(`成功导入 ${importedNotes.length} 篇笔记`);
+    }
     uiStore.closeSidebar();
   } catch (error) {
+    if (error === 'cancel' || error === 'close') return;
     ElMessage.error(error.message || '导入失败，请检查文件格式');
   } finally {
     busyAction.value = '';
@@ -262,6 +306,12 @@ const handleExportAll = async command => {
     if (command === 'md') {
       await exportAllMarkdown(noteStore.notes);
       ElMessage.success('Markdown 压缩包已生成');
+      return;
+    }
+
+    if (command === 'backup') {
+      await exportFullBackup(noteStore.notes);
+      ElMessage.success('完整备份已生成');
       return;
     }
 
@@ -332,6 +382,11 @@ onBeforeUnmount(() => {
 .local-label {
   color: var(--app-text-muted);
   font-size: 12px;
+}
+
+.local-label.is-warning {
+  color: var(--el-color-danger);
+  font-weight: 600;
 }
 
 .header-actions {

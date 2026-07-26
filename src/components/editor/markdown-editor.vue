@@ -133,7 +133,7 @@
 </template>
 
 <script setup>
-import { ref, watch, computed, onMounted, onBeforeUnmount } from 'vue';
+import { ref, watch, computed, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import { useNoteStore } from '@/stores/noteStore';
 import { useUiStore } from '@/stores/uiStore';
 import { Menu, Download, Tickets } from '@element-plus/icons-vue';
@@ -293,6 +293,12 @@ if (!mdConfigured) {
   config({
     markdownItConfig(mdit) {
       const defaultRender = mdit.renderer.rules.fence || function (tokens, idx, options, env, self) { return self.renderToken(tokens, idx, options); };
+      const defaultImageRender = mdit.renderer.rules.image || function (tokens, idx, options, env, self) { return self.renderToken(tokens, idx, options); };
+      mdit.renderer.rules.image = function (tokens, idx, options, env, self) {
+        tokens[idx].attrSet('loading', 'lazy');
+        tokens[idx].attrSet('decoding', 'async');
+        return defaultImageRender(tokens, idx, options, env, self);
+      };
       mdit.renderer.rules.fence = function (tokens, idx, options, env, self) {
         if (tokens[idx].info && tokens[idx].info.trim().toLowerCase() === 'fretboard') {
           return `<svg-fretboard data-board="${encodeURIComponent(tokens[idx].content)}"></svg-fretboard>`;
@@ -346,11 +352,14 @@ const persistPendingSave = async () => {
   const task = pendingSaveTask;
   pendingSaveTask = null;
   if (!task) return;
-  await noteStore.updateNote(task.noteId, task.payload);
+  await noteStore.persistNote(task.noteId);
 };
 
 const scheduleSave = () => {
-  pendingSaveTask = getSaveTask();
+  const task = getSaveTask();
+  if (!task) return;
+  noteStore.stageNoteUpdate(task.noteId, task.payload);
+  pendingSaveTask = { noteId: task.noteId };
   if (timeoutId) clearTimeout(timeoutId);
   timeoutId = setTimeout(() => {
     persistPendingSave().catch(() => undefined);
@@ -358,7 +367,10 @@ const scheduleSave = () => {
 };
 
 const saveImmediately = async () => {
-  pendingSaveTask = getSaveTask();
+  const task = getSaveTask();
+  if (!task) return;
+  noteStore.stageNoteUpdate(task.noteId, task.payload);
+  pendingSaveTask = { noteId: task.noteId };
   try {
     await persistPendingSave();
   } catch {
@@ -375,8 +387,8 @@ const retrySave = async () => {
 };
 
 watch(
-  () => noteStore.currentNoteId,
-  (newId) => {
+  () => [noteStore.currentNoteId, noteStore.remoteUpdateToken],
+  ([newId]) => {
     if (newId && currentNote.value) {
       localForm.value = {
         title: currentNote.value.title,
@@ -389,37 +401,25 @@ watch(
   { immediate: true }
 );
 
-const compressImage = (file, maxWidth = 1200) => {
+const readOriginalImage = file => {
   return new Promise((resolve, reject) => {
     if (!file.type.startsWith('image/')) return reject(new Error('只能插入图片文件'));
     if (file.size > 10 * 1024 * 1024) return reject(new Error('单张图片不能超过 10 MB'));
     const reader = new FileReader();
-    reader.readAsDataURL(file);
-    reader.onload = (e) => {
-      const img = new Image();
-      img.src = e.target.result;
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d');
-        let width = img.width, height = img.height;
-        if (width > maxWidth) { height = Math.round((height * maxWidth) / width); width = maxWidth; }
-        canvas.width = width; canvas.height = height;
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/webp', 0.78));
-      };
-      img.onerror = () => reject(new Error('图片加载失败'));
-    };
+    reader.onload = () => resolve(reader.result);
     reader.onerror = () => reject(new Error('文件读取失败'));
+    reader.readAsDataURL(file);
   });
 };
 
 const handleUploadImage = async (files, callback) => {
   try {
-    ElMessage({ message: '正在压缩并插入图片...', type: 'info', duration: 2000 });
-    const base64List = await Promise.all(files.map(file => compressImage(file)));
-    const shortPlaceholders = base64List.map((base64, index) => `\n![图片_${index + 1}](${base64})\n`);
-    callback(shortPlaceholders);
-    scheduleSave();
+    ElMessage({ message: '正在读取原图...', type: 'info', duration: 1500 });
+    const originalImages = await Promise.all(files.map(file => readOriginalImage(file)));
+    callback(originalImages);
+    await nextTick();
+    await saveImmediately();
+    ElMessage.success('原图已插入并保存');
   } catch (error) {
     ElMessage.error(error.message || '图片处理失败');
   }
@@ -607,6 +607,13 @@ button.save-status.is-error {
 .md-editor-wrapper {
   flex: 1;
   height: 0;
+}
+
+:deep(.md-editor-preview img) {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  object-fit: contain;
 }
 
 .custom-toolbar-btn {

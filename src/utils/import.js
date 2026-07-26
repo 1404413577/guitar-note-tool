@@ -1,7 +1,50 @@
-const MAX_ARCHIVE_SIZE = 25 * 1024 * 1024;
+const MAX_ARCHIVE_SIZE = 100 * 1024 * 1024;
 const MAX_MARKDOWN_SIZE = 5 * 1024 * 1024;
 const MAX_TOTAL_UNCOMPRESSED_SIZE = 50 * 1024 * 1024;
 const MAX_FILE_COUNT = 500;
+const BACKUP_FORMAT = 'guitar-learning-notes-backup';
+
+const validateBackupNote = note => (
+  note
+  && typeof note === 'object'
+  && typeof note.id === 'string'
+  && note.id.length > 0
+  && typeof note.content === 'string'
+);
+
+const parseBackupManifest = rawContent => {
+  let manifest;
+  try {
+    manifest = JSON.parse(rawContent);
+  } catch {
+    throw new Error('完整备份的 manifest.json 无法解析');
+  }
+
+  if (manifest?.format !== BACKUP_FORMAT || manifest.version !== 1 || !Array.isArray(manifest.notes)) {
+    throw new Error('完整备份格式或版本不受支持');
+  }
+  if (manifest.notes.length > MAX_FILE_COUNT) throw new Error(`完整备份中的笔记不能超过 ${MAX_FILE_COUNT} 篇`);
+  if (!manifest.notes.every(validateBackupNote)) throw new Error('完整备份中包含无效笔记');
+
+  const ids = new Set(manifest.notes.map(note => note.id));
+  if (ids.size !== manifest.notes.length) throw new Error('完整备份中存在重复的笔记 ID');
+
+  const notes = manifest.notes.map(note => ({
+    id: note.id,
+    title: typeof note.title === 'string' ? note.title : '无标题笔记',
+    category: note.category === 'theory' ? 'theory' : 'practice',
+    tags: Array.isArray(note.tags) ? note.tags.filter(tag => typeof tag === 'string') : [],
+    content: note.content,
+    createdAt: note.createdAt,
+    updatedAt: note.updatedAt,
+    revision: Number.isInteger(note.revision) ? note.revision : 0
+  }));
+  Object.defineProperty(notes, 'backupMetadata', {
+    value: { version: manifest.version, exportedAt: manifest.exportedAt || null },
+    enumerable: false
+  });
+  return notes;
+};
 
 const unquote = (value) => {
   const trimmed = value.trim();
@@ -81,6 +124,15 @@ export const processImportFile = async (file) => {
 
   const { default: JSZip } = await import('jszip');
   const contents = await JSZip.loadAsync(file);
+  const manifestEntry = contents.file('manifest.json');
+  if (manifestEntry) {
+    const rawManifest = await manifestEntry.async('text');
+    if (new Blob([rawManifest]).size > MAX_TOTAL_UNCOMPRESSED_SIZE) {
+      throw new Error('完整备份解压后超过 50 MB，无法在当前页面安全恢复');
+    }
+    return parseBackupManifest(rawManifest);
+  }
+
   const markdownEntries = Object.entries(contents.files).filter(([name, entry]) => (
     !entry.dir && name.toLowerCase().endsWith('.md') && !name.split(/[\\/]/).includes('..')
   ));
