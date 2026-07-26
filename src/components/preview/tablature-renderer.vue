@@ -1,10 +1,13 @@
-<!-- src/components/preview/tablature-renderer.vue -->
 <template>
-  <div class="tab-wrapper" ref="wrapperRef"></div>
+  <div class="tab-wrapper">
+    <div v-if="isLoading" class="tab-status" role="status">正在加载曲谱...</div>
+    <div v-else-if="errorMessage" class="tab-status is-error" role="alert">{{ errorMessage }}</div>
+    <div ref="rendererRef" />
+  </div>
 </template>
 
 <script setup>
-import { ref, onMounted, onBeforeUnmount, watch } from 'vue';
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { initAlphaTab } from '@/utils/alphatab.js';
 
 const props = defineProps({
@@ -14,43 +17,47 @@ const props = defineProps({
   }
 });
 
-const wrapperRef = ref(null);
+const rendererRef = ref(null);
+const isLoading = ref(true);
+const errorMessage = ref('');
 let api = null;
 
-onMounted(() => {
-  if (wrapperRef.value) {
-    api = initAlphaTab(wrapperRef.value);
-    // 渲染传入的 alphaTex
+onMounted(async () => {
+  try {
+    api = await initAlphaTab(rendererRef.value);
+    api.error?.on?.(error => {
+      errorMessage.value = error?.message || '曲谱解析失败';
+    });
     api.tex(props.alphaTex);
+  } catch (error) {
+    errorMessage.value = error?.message || '曲谱加载失败';
+  } finally {
+    isLoading.value = false;
   }
 });
 
-// 当源码在编辑器中修改时，实时触发重新渲染
-watch(() => props.alphaTex, (newTex) => {
-  if (api) {
-    api.tex(newTex);
-  }
-});
-
-onBeforeUnmount(() => {
-  if (api) {
-    api.destroy();
-  }
-});
+watch(() => props.alphaTex, newTex => api?.tex(newTex));
+onBeforeUnmount(() => api?.destroy());
 </script>
 
 <style scoped>
 .tab-wrapper {
   width: 100%;
-  background: #fff; /* 乐谱背景强制白色，避免深色模式看不清黑色的音符 */
-  border-radius: 4px;
+  min-height: 120px;
+  padding: 12px;
   overflow-x: auto;
-  overflow-y: hidden;
-  padding: 10px;
+  border: 1px solid var(--app-border);
+  border-radius: 6px;
+  background: #ffffff;
 }
-/* 隐藏 alphaTab 默认注入的杂项容器以保持 UI 干净 */
-.tab-wrapper :deep(.at-cursor-bar),
-.tab-wrapper :deep(.at-cursor-beat) {
-  display: none !important;
+
+.tab-status {
+  padding: 24px;
+  color: #5f6368;
+  text-align: center;
+}
+
+.tab-status.is-error {
+  color: #b42318;
 }
 </style>

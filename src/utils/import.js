@@ -1,75 +1,103 @@
-// src/utils/import.js
-import JSZip from 'jszip';
+const MAX_ARCHIVE_SIZE = 25 * 1024 * 1024;
+const MAX_MARKDOWN_SIZE = 5 * 1024 * 1024;
+const MAX_TOTAL_UNCOMPRESSED_SIZE = 50 * 1024 * 1024;
+const MAX_FILE_COUNT = 500;
 
-/**
- * 简易的前置内容（Frontmatter）解析器
- * 用于解析导出时生成的 YAML 格式元数据
- */
-const parseMarkdown = (rawContent) => {
-  // 匹配开头由 --- 包裹的 Frontmatter 区域
-  const regex = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/;
-  const match = rawContent.match(regex);
-  
-  let meta = {
-    title: '导入的笔记',
-    category: 'practice',
-    tags: [],
-  };
-  let content = rawContent;
+const unquote = (value) => {
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+
+  if ((trimmed.startsWith('"') && trimmed.endsWith('"'))
+    || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+    try {
+      return trimmed.startsWith('"') ? JSON.parse(trimmed) : trimmed.slice(1, -1);
+    } catch {
+      return trimmed.slice(1, -1);
+    }
+  }
+
+  return trimmed;
+};
+
+const parseTags = (value) => {
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed)) return parsed.map(String).filter(Boolean);
+  } catch {
+    // Fall through to the legacy comma-separated format.
+  }
+
+  const bracketContent = value.match(/^\[(.*)\]$/)?.[1] ?? value;
+  return bracketContent.split(',').map(tag => unquote(tag)).filter(Boolean);
+};
+
+export const parseMarkdown = (rawContent) => {
+  const normalizedContent = String(rawContent || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const match = normalizedContent.match(/^---\n([\s\S]*?)\n---(?:\n|$)([\s\S]*)$/);
+  const meta = { title: '导入的笔记', category: 'practice', tags: [] };
+  let content = normalizedContent;
 
   if (match) {
-    const metaBlock = match[1];
     content = match[2].trim();
+    const metaLines = match[1].split('\n');
 
-    // 提取标题
-    const titleMatch = metaBlock.match(/title:\s*(.*)/);
-    if (titleMatch) meta.title = titleMatch[1].trim();
+    for (const line of metaLines) {
+      const separator = line.indexOf(':');
+      if (separator === -1) continue;
+      const key = line.slice(0, separator).trim().toLowerCase();
+      const value = line.slice(separator + 1).trim();
 
-    // 提取分类
-    const catMatch = metaBlock.match(/category:\s*(.*)/);
-    if (catMatch) {
-      meta.category = catMatch[1].includes('乐理') ? 'theory' : 'practice';
-    }
-
-    // 提取标签
-    const tagsMatch = metaBlock.match(/tags:\s*\[(.*?)\]/);
-    if (tagsMatch && tagsMatch[1]) {
-      meta.tags = tagsMatch[1].split(',').map(t => t.trim()).filter(t => t);
+      if (key === 'title') meta.title = unquote(value) || meta.title;
+      if (key === 'category') meta.category = value.includes('乐理') || value === 'theory' ? 'theory' : 'practice';
+      if (key === 'tags') meta.tags = parseTags(value);
     }
   } else {
-    // 如果没有 Frontmatter，尝试将第一行的 H1 标题作为笔记标题
-    const lines = rawContent.split('\n');
-    if (lines.length > 0 && lines[0].startsWith('# ')) {
-      meta.title = lines[0].replace('# ', '').trim();
-    }
+    const firstLine = normalizedContent.split('\n')[0] || '';
+    if (firstLine.startsWith('# ')) meta.title = firstLine.slice(2).trim() || meta.title;
   }
 
   return { ...meta, content };
 };
 
-/**
- * 处理上传的文件，返回解析后的笔记数据数组
- */
-export const processImportFile = async (file) => {
-  const notesData = [];
+const assertFileSize = (file) => {
+  const limit = file.name.toLowerCase().endsWith('.zip') ? MAX_ARCHIVE_SIZE : MAX_MARKDOWN_SIZE;
+  if (file.size > limit) {
+    throw new Error(`文件过大，单个${file.name.toLowerCase().endsWith('.zip') ? '压缩包' : ' Markdown 文件'}不能超过 ${limit / 1024 / 1024} MB`);
+  }
+};
 
-  if (file.name.endsWith('.zip')) {
-    const zip = new JSZip();
-    const contents = await zip.loadAsync(file);
-    
-    // 遍历 ZIP 包内的所有文件
-    for (const [filename, zipEntry] of Object.entries(contents.files)) {
-      if (!zipEntry.dir && filename.endsWith('.md')) {
-        const rawContent = await zipEntry.async('text');
-        notesData.push(parseMarkdown(rawContent));
-      }
-    }
-  } else if (file.name.endsWith('.md')) {
-    // 处理单篇 MD 文件
-    const text = await file.text();
-    notesData.push(parseMarkdown(text));
-  } else {
+export const processImportFile = async (file) => {
+  if (!file?.name) throw new Error('请选择要导入的文件');
+  assertFileSize(file);
+
+  const fileName = file.name.toLowerCase();
+  if (fileName.endsWith('.md')) {
+    return [parseMarkdown(await file.text())];
+  }
+
+  if (!fileName.endsWith('.zip')) {
     throw new Error('不支持的文件格式，请上传 .md 或 .zip 文件');
+  }
+
+  const { default: JSZip } = await import('jszip');
+  const contents = await JSZip.loadAsync(file);
+  const markdownEntries = Object.entries(contents.files).filter(([name, entry]) => (
+    !entry.dir && name.toLowerCase().endsWith('.md') && !name.split(/[\\/]/).includes('..')
+  ));
+
+  if (markdownEntries.length > MAX_FILE_COUNT) {
+    throw new Error(`压缩包内 Markdown 文件不能超过 ${MAX_FILE_COUNT} 个`);
+  }
+
+  const notesData = [];
+  let totalSize = 0;
+  for (const [, zipEntry] of markdownEntries) {
+    const rawContent = await zipEntry.async('text');
+    totalSize += new Blob([rawContent]).size;
+    if (totalSize > MAX_TOTAL_UNCOMPRESSED_SIZE) {
+      throw new Error('压缩包解压后的 Markdown 内容超过 50 MB');
+    }
+    notesData.push(parseMarkdown(rawContent));
   }
 
   return notesData;

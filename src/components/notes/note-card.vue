@@ -9,11 +9,13 @@
       <span class="note-title">{{ note.title || '无标题笔记' }}</span>
       <el-button 
         type="danger" 
-        icon="Delete" 
+        :icon="Delete" 
         circle 
         text
         size="small"
         class="delete-btn"
+        :loading="isDeleting"
+        :aria-label="`删除笔记：${note.title || '无标题笔记'}`"
         @click.stop="handleDelete"
       />
     </div>
@@ -31,8 +33,9 @@
 </template>
 
 <script setup>
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { useNoteStore } from '@/stores/noteStore';
+import { useUiStore } from '@/stores/uiStore';
 import { ElMessageBox, ElMessage } from 'element-plus';
 import { Delete } from '@element-plus/icons-vue';
 
@@ -44,6 +47,8 @@ const props = defineProps({
 });
 
 const noteStore = useNoteStore();
+const uiStore = useUiStore();
+const isDeleting = ref(false);
 
 const isActive = computed(() => noteStore.currentNoteId === props.note.id);
 
@@ -59,10 +64,12 @@ const formattedTime = computed(() => {
 
 const selectNote = () => {
   noteStore.setCurrentNote(props.note.id);
+  uiStore.closeSidebar();
 };
 
-const handleDelete = () => {
-  ElMessageBox.confirm(
+const handleDelete = async () => {
+  try {
+    await ElMessageBox.confirm(
     `确定要删除笔记 "${props.note.title}" 吗？此操作不可恢复。`,
     '删除确认',
     {
@@ -70,12 +77,17 @@ const handleDelete = () => {
       cancelButtonText: '取消',
       type: 'warning',
     }
-  ).then(() => {
-    noteStore.deleteNote(props.note.id);
+    );
+    isDeleting.value = true;
+    await noteStore.deleteNote(props.note.id);
     ElMessage({ type: 'success', message: '删除成功' });
-  }).catch(() => {
-    // 取消删除
-  });
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') {
+      ElMessage.error(error.message || '删除失败，请重试');
+    }
+  } finally {
+    isDeleting.value = false;
+  }
 };
 </script>
 
@@ -118,9 +130,13 @@ const handleDelete = () => {
 .delete-btn {
   opacity: 0;
   transition: opacity 0.2s;
+  min-width: 36px;
+  min-height: 36px;
 }
 
-.note-card:hover .delete-btn {
+.note-card:hover .delete-btn,
+.note-card:focus-within .delete-btn,
+.note-card.is-active .delete-btn {
   opacity: 1;
 }
 
@@ -128,6 +144,12 @@ const handleDelete = () => {
   display: flex;
   justify-content: space-between;
   align-items: center;
+}
+
+@media (hover: none) {
+  .delete-btn {
+    opacity: 1;
+  }
 }
 
 .update-time {

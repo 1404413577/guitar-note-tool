@@ -1,52 +1,42 @@
-// src/utils/audio.js
-let audioCtx = null;
+let audioContext = null;
+let masterGain = null;
 
-// 吉他标准定弦 (从粗到细: 6弦E, 5弦A, 4弦D, 3弦G, 2弦B, 1弦e) 的标准频率 (Hz)
-const stringStandardFrequencies = [
-  82.41,  // 6弦 E2
-  110.00, // 5弦 A2
-  146.83, // 4弦 D3
-  196.00, // 3弦 G3
-  246.94, // 2弦 B3
-  329.63  // 1弦 E4 (高音e)
-];
+export const midiToFrequency = (midiNote) => 440 * Math.pow(2, (midiNote - 69) / 12);
+
+const getAudioEngine = () => {
+  if (!audioContext) {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) throw new Error('当前浏览器不支持 Web Audio API');
+    audioContext = new AudioContextClass();
+    masterGain = audioContext.createGain();
+    masterGain.gain.value = 0.8;
+    masterGain.connect(audioContext.destination);
+  }
+
+  if (audioContext.state === 'suspended') audioContext.resume();
+  return { audioContext, masterGain };
+};
 
 /**
- * 播放吉他特定弦和品格的标准音
- * @param {Number} stringIndex 弦的索引 (0代表6弦粗音，5代表1弦细音)
- * @param {Number} fret 品格数 (0代表空弦)
+ * Play a reference note using an explicit MIDI base note for the string.
+ * Fret zero represents an open string.
  */
-export const playGuitarNote = (stringIndex, fret) => {
-  if (!audioCtx) {
-    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-  }
-  
-  if (audioCtx.state === 'suspended') {
-    audioCtx.resume();
-  }
+export const playGuitarNote = (baseMidi, fret = 0) => {
+  if (!Number.isFinite(baseMidi) || !Number.isFinite(fret)) return;
 
-  // 获取对应弦的空弦标准基频
-  const baseFreq = stringStandardFrequencies[stringIndex];
-  if (baseFreq === undefined) return;
+  const engine = getAudioEngine();
+  const now = engine.audioContext.currentTime;
+  const oscillator = engine.audioContext.createOscillator();
+  const gainNode = engine.audioContext.createGain();
 
-  // 十二平均律计算当前品格频率：频率 = 空弦基频 * 2^(品数/12)
-  const freq = baseFreq * Math.pow(2, fret / 12);
+  oscillator.type = 'triangle';
+  oscillator.frequency.setValueAtTime(midiToFrequency(baseMidi + fret), now);
+  gainNode.gain.setValueAtTime(0.0001, now);
+  gainNode.gain.exponentialRampToValueAtTime(0.35, now + 0.02);
+  gainNode.gain.exponentialRampToValueAtTime(0.0001, now + 1.5);
 
-  const osc = audioCtx.createOscillator();
-  const gainNode = audioCtx.createGain();
-
-  // 使用三角波 (triangle) 模拟吉他柔和、温暖的弦乐音色
-  osc.type = 'triangle';
-  osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
-
-  // 模拟拨弦的动态音量包络 (ADSR)
-  gainNode.gain.setValueAtTime(0, audioCtx.currentTime);
-  gainNode.gain.linearRampToValueAtTime(0.4, audioCtx.currentTime + 0.03); // 快速起音
-  gainNode.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 1.5); // 1.5秒自然衰减
-
-  osc.connect(gainNode);
-  gainNode.connect(audioCtx.destination);
-
-  osc.start();
-  osc.stop(audioCtx.currentTime + 1.5);
+  oscillator.connect(gainNode);
+  gainNode.connect(engine.masterGain);
+  oscillator.start(now);
+  oscillator.stop(now + 1.5);
 };

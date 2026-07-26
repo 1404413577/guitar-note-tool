@@ -1,20 +1,39 @@
-/* src/assets/styles/theme.css */
 :root {
-  /* 将 Element Plus 的主色调改为温暖的吉他木色/橘红色 */
-  --el-color-primary: #d35400;
-  --el-color-primary-light-3: #e67e22;
-  --el-color-primary-light-5: #f39c12;
-  --el-color-primary-light-7: #f8c471;
-  --el-color-primary-light-9: #fdebd0;
-  --el-color-primary-dark-2: #a04000;
+  --app-bg: #f4f5f6;
+  --app-surface: #ffffff;
+  --app-surface-subtle: #f8f9fa;
+  --app-text: #202124;
+  --app-text-muted: #656b73;
+  --app-border: #dfe2e6;
+  --app-focus-ring: #9f4513;
+  --app-shadow-sm: 0 2px 8px rgb(32 33 36 / 10%);
 
-  /* 警告色用作侧边栏选中高亮状态 */
-  --el-color-warning: #e67e22;
-  --el-color-warning-light-9: #fef5e7;
+  --el-color-primary: #b64f17;
+  --el-color-primary-light-3: #c96a36;
+  --el-color-primary-light-5: #dc9167;
+  --el-color-primary-light-7: #edbda2;
+  --el-color-primary-light-9: #faece4;
+  --el-color-primary-dark-2: #913b0d;
+  --el-color-warning: #b64f17;
+  --el-color-warning-light-9: #faece4;
 }
 
-/* 深色模式下的暖色微调 */
 html.dark {
-  --el-color-primary: #e67e22;
-  --el-color-warning-light-9: #2e1d13; /* 深色背景下的暖色选中块 */
+  --app-bg: #17191c;
+  --app-surface: #202328;
+  --app-surface-subtle: #1b1d21;
+  --app-text: #f0f1f2;
+  --app-text-muted: #b5bac1;
+  --app-border: #3c4148;
+  --app-focus-ring: #f1a16f;
+  --app-shadow-sm: 0 2px 10px rgb(0 0 0 / 35%);
+
+  --el-color-primary: #de7a42;
+  --el-color-primary-light-3: #c46f42;
+  --el-color-primary-light-5: #a76542;
+  --el-color-primary-light-7: #70472f;
+  --el-color-primary-light-9: #392a22;
+  --el-color-primary-dark-2: #ed9666;
+  --el-color-warning: #de7a42;
+  --el-color-warning-light-9: #392a22;
 }

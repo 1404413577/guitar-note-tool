@@ -1,6 +1,4 @@
-// src/router/index.js
 import { createRouter, createWebHistory } from 'vue-router';
-import HomePage from '@/views/home-page.vue';
 
 const router = createRouter({
   history: createWebHistory(),
@@ -8,7 +6,7 @@ const router = createRouter({
     {
       path: '/',
       name: 'Home',
-      component: HomePage
+      component: () => import('@/views/home-page.vue')
     }
   ]
 });

@@ -9,21 +9,32 @@
       />
     </template>
     
-    <el-empty 
-      v-else 
-      description="没有找到笔记" 
-      :image-size="80"
-    />
+    <el-empty v-else description="没有找到笔记" :image-size="80">
+      <el-button v-if="!noteStore.searchQuery" type="primary" @click="createNote">
+        新建笔记
+      </el-button>
+      <el-button v-else @click="clearSearch">清除搜索</el-button>
+    </el-empty>
   </div>
 </template>
 
 <script setup>
 import { computed } from 'vue';
+import { ElMessage } from 'element-plus';
 import { useNoteStore } from '@/stores/noteStore';
 import NoteCard from './note-card.vue';
 
 const noteStore = useNoteStore();
 const filteredNotes = computed(() => noteStore.filteredNotes);
+
+const createNote = async () => {
+  try {
+    await noteStore.createNote();
+  } catch (error) {
+    ElMessage.error(error.message || '新建笔记失败');
+  }
+};
+const clearSearch = () => noteStore.setSearchQuery('');
 </script>
 
 <style scoped>

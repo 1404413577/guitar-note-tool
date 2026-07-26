@@ -1,193 +1,454 @@
-<!-- src/components/common/app-sidebar.vue -->
 <template>
-  <aside class="app-sidebar" :style="{ width: uiStore.sidebarWidth + 'px' }">
+  <aside
+    class="app-sidebar"
+    :class="{ 'is-mobile-open': uiStore.isSidebarOpen }"
+    :style="{ '--sidebar-width': `${uiStore.sidebarWidth}px` }"
+    aria-label="笔记导航"
+  >
     <div class="sidebar-header">
+      <div class="brand-row">
+        <div>
+          <div class="app-name">吉他学习笔记</div>
+          <div class="app-subtitle">本地练习资料库</div>
+        </div>
+        <el-button
+          class="mobile-close"
+          text
+          circle
+          :icon="Close"
+          aria-label="关闭笔记列表"
+          @click="uiStore.closeSidebar"
+        />
+      </div>
+
       <div class="header-actions">
-        <el-button 
-          type="warning" 
-          icon="Plus" 
-          class="new-btn" 
+        <el-button
+          type="primary"
+          :icon="Plus"
+          class="new-btn"
+          :loading="busyAction === 'create'"
+          :disabled="isBusy"
           @click="handleCreateNote"
         >
           新建
         </el-button>
-        
-        <!-- 导入按钮 -->
+
         <el-tooltip content="导入笔记 (.md 或 .zip)" placement="top" :show-after="500">
-          <el-button icon="Upload" class="action-btn" @click="triggerImport" />
+          <el-button
+            :icon="Upload"
+            class="action-btn"
+            :loading="busyAction === 'import'"
+            :disabled="isBusy"
+            aria-label="导入笔记"
+            @click="triggerImport"
+          />
         </el-tooltip>
 
-        <!-- 导出下拉菜单 -->
-        <el-dropdown @command="handleExportAll" placement="bottom-end">
-          <el-button icon="Download" class="action-btn" />
+        <el-dropdown :disabled="isBusy" placement="bottom-end" @command="handleExportAll">
+          <el-button
+            :icon="Download"
+            class="action-btn"
+            :loading="busyAction?.startsWith('export')"
+            :disabled="isBusy"
+            aria-label="导出全部笔记"
+          />
           <template #dropdown>
             <el-dropdown-menu>
               <el-dropdown-item command="md">全部导出为 Markdown (ZIP)</el-dropdown-item>
-              <el-dropdown-item command="pdf">全部导出为 PDF (合并)</el-dropdown-item>
+              <el-dropdown-item command="pdf">全部导出为 PDF</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
-        
-        <!-- 隐藏的原生文件上传器 -->
-        <input 
-          type="file" 
-          ref="fileInputRef" 
-          style="display: none" 
+
+        <input
+          ref="fileInputRef"
+          class="visually-hidden"
+          type="file"
           accept=".md,.zip"
-          @change="onFileSelected" 
+          @change="onFileSelected"
         />
       </div>
-      
+
       <el-input
         v-model="searchQuery"
-        placeholder="搜索笔记..."
-        prefix-icon="Search"
+        :prefix-icon="Search"
+        placeholder="搜索标题、标签或正文"
+        aria-label="搜索笔记"
         clearable
-        class="search-input"
         @input="onSearchInput"
       />
 
-      <el-radio-group v-model="filterCategory" size="small" class="filter-group" @change="onFilterChange">
+      <el-radio-group
+        v-model="filterCategory"
+        size="small"
+        class="filter-group"
+        aria-label="笔记分类筛选"
+        @change="onFilterChange"
+      >
         <el-radio-button label="all">全部</el-radio-button>
         <el-radio-button label="practice">练习</el-radio-button>
         <el-radio-button label="theory">乐理</el-radio-button>
       </el-radio-group>
     </div>
 
-    <NoteList />
+    <div v-if="noteStore.isLoading" class="sidebar-loading" aria-label="正在加载笔记">
+      <el-skeleton animated :rows="6" />
+    </div>
+    <div v-else-if="noteStore.loadError" class="sidebar-error" role="alert">
+      <el-icon><Warning /></el-icon>
+      <span>{{ noteStore.loadError }}</span>
+      <el-button size="small" :icon="Refresh" @click="noteStore.initNotes">重试</el-button>
+    </div>
+    <NoteList v-else />
 
-    <div class="resize-handle" @mousedown="startDrag"></div>
+    <footer class="sidebar-footer">
+      <el-dropdown placement="top-start" @command="uiStore.setTheme">
+        <el-button text class="theme-button" :aria-label="`主题：${uiStore.themeLabel}`">
+          <el-icon><component :is="themeIcon" /></el-icon>
+          <span>{{ uiStore.themeLabel }}</span>
+        </el-button>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item command="system" :disabled="uiStore.themePreference === 'system'">跟随系统</el-dropdown-item>
+            <el-dropdown-item command="light" :disabled="uiStore.themePreference === 'light'">浅色</el-dropdown-item>
+            <el-dropdown-item command="dark" :disabled="uiStore.themePreference === 'dark'">深色</el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
+      <span class="local-label">仅保存在此浏览器</span>
+    </footer>
 
-    <div class="offscreen-render-container" v-if="isRenderingAll">
-      <div ref="allNotesPdfRef" class="all-notes-paper">
-        <div v-for="(note, index) in noteStore.notes" :key="note.id">
-          <h1 class="export-note-title">{{ note.title || '无标题笔记' }}</h1>
-          <div class="export-note-meta">分类: {{ note.category === 'practice' ? '练习' : '乐理' }} | 时间: {{ new Date(note.updatedAt).toLocaleString() }}</div>
-          <MdPreview :modelValue="note.content" theme="light" />
-          <div v-if="index < noteStore.notes.length - 1" class="page-break"></div>
-        </div>
+    <div
+      class="resize-handle"
+      role="separator"
+      aria-label="调整侧栏宽度"
+      aria-orientation="vertical"
+      @pointerdown="startDrag"
+    />
+
+    <div v-if="isRenderingAll" class="offscreen-render-container" aria-hidden="true">
+      <div ref="allNotesPdfRef">
+        <AllNotesPdf :notes="noteStore.notes" @ready="handleAllNotesReady" />
       </div>
     </div>
   </aside>
 </template>
 
 <script setup>
-import { ref } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref } from 'vue';
+import { Close, Download, Monitor, Moon, Plus, Refresh, Search, Sunny, Upload, Warning } from '@element-plus/icons-vue';
+import { ElMessage } from 'element-plus';
 import { useNoteStore } from '@/stores/noteStore';
 import { useUiStore } from '@/stores/uiStore';
-import { Plus, Search, Download, Upload } from '@element-plus/icons-vue';
-import { ElMessage } from 'element-plus';
-import NoteList from '../notes/note-list.vue';
-import { MdPreview } from 'md-editor-v3';
 import { exportAllMarkdown, exportToPdf } from '@/utils/export';
-// 引入刚刚写的导入工具
 import { processImportFile } from '@/utils/import';
+import NoteList from '../notes/note-list.vue';
 
+const AllNotesPdf = defineAsyncComponent(() => import('@/components/export/all-notes-pdf.vue'));
 const noteStore = useNoteStore();
 const uiStore = useUiStore();
-
-const searchQuery = ref('');
-const filterCategory = ref('all');
+const searchQuery = computed({
+  get: () => noteStore.searchQuery,
+  set: value => noteStore.setSearchQuery(value)
+});
+const filterCategory = computed({
+  get: () => noteStore.filterCategory,
+  set: value => noteStore.setFilterCategory(value)
+});
 const allNotesPdfRef = ref(null);
 const isRenderingAll = ref(false);
 const fileInputRef = ref(null);
-
-const handleCreateNote = () => noteStore.createNote();
-const onSearchInput = (value) => noteStore.setSearchQuery(value);
-const onFilterChange = (value) => noteStore.setFilterCategory(value);
-
+const busyAction = ref('');
 const isDragging = ref(false);
-const startDrag = () => {
-  isDragging.value = true;
-  document.addEventListener('mousemove', onDrag);
-  document.addEventListener('mouseup', stopDrag);
-  document.body.style.userSelect = 'none'; 
-};
-const onDrag = (e) => {
-  if (!isDragging.value) return;
-  uiStore.setSidebarWidth(e.clientX);
-};
-const stopDrag = () => {
-  isDragging.value = false;
-  document.removeEventListener('mousemove', onDrag);
-  document.removeEventListener('mouseup', stopDrag);
-  document.body.style.userSelect = '';
-};
+let pdfReadyResolver = null;
+let pdfReadyRejecter = null;
+let pdfReadyTimeout = null;
 
-// 触发隐藏的 input
-const triggerImport = () => {
-  if (fileInputRef.value) {
-    fileInputRef.value.click();
+const isBusy = computed(() => Boolean(busyAction.value));
+const themeIcon = computed(() => ({
+  system: Monitor,
+  light: Sunny,
+  dark: Moon
+})[uiStore.themePreference]);
+
+const handleCreateNote = async () => {
+  busyAction.value = 'create';
+  try {
+    await noteStore.createNote();
+    uiStore.closeSidebar();
+  } catch (error) {
+    ElMessage.error(error.message || '新建笔记失败');
+  } finally {
+    busyAction.value = '';
   }
 };
 
-// 处理文件选择逻辑
-const onFileSelected = async (event) => {
-  const file = event.target.files[0];
+const onSearchInput = value => noteStore.setSearchQuery(value);
+const onFilterChange = value => noteStore.setFilterCategory(value);
+
+const onDrag = event => {
+  if (isDragging.value) uiStore.setSidebarWidth(event.clientX);
+};
+
+const stopDrag = () => {
+  isDragging.value = false;
+  document.removeEventListener('pointermove', onDrag);
+  document.removeEventListener('pointerup', stopDrag);
+  document.body.style.userSelect = '';
+};
+
+const startDrag = event => {
+  if (window.matchMedia('(max-width: 767px)').matches) return;
+  event.preventDefault();
+  isDragging.value = true;
+  document.addEventListener('pointermove', onDrag);
+  document.addEventListener('pointerup', stopDrag);
+  document.body.style.userSelect = 'none';
+};
+
+const triggerImport = () => fileInputRef.value?.click();
+
+const onFileSelected = async event => {
+  const file = event.target.files?.[0];
   if (!file) return;
 
+  busyAction.value = 'import';
   try {
-    ElMessage.info('正在解析并导入笔记...');
     const importedNotes = await processImportFile(file);
-    
     if (importedNotes.length === 0) {
       ElMessage.warning('未在文件中找到有效的 Markdown 笔记');
       return;
     }
-
-    // 倒序批量创建，确保导入后的列表顺序与原来一致
-    importedNotes.reverse().forEach(noteData => {
-      noteStore.createNote(noteData);
-    });
-
-    ElMessage.success(`成功导入 ${importedNotes.length} 篇笔记！`);
+    await noteStore.createNotesBatch(importedNotes);
+    ElMessage.success(`成功导入 ${importedNotes.length} 篇笔记`);
+    uiStore.closeSidebar();
   } catch (error) {
     ElMessage.error(error.message || '导入失败，请检查文件格式');
   } finally {
-    // 清空 input 状态，否则连续导入同一个文件不会触发 change 事件
+    busyAction.value = '';
     event.target.value = '';
   }
 };
 
-const handleExportAll = async (command) => {
-  if (noteStore.notes.length === 0) return ElMessage.warning('当前没有任何笔记可以导出');
-  if (command === 'md') {
-    exportAllMarkdown(noteStore.notes);
-    ElMessage.success('ZIP 压缩包生成完毕，开始下载');
-  } else if (command === 'pdf') {
-    ElMessage.info('正在后台渲染全部笔记，请耐心等待...');
+const handleAllNotesReady = () => {
+  if (pdfReadyTimeout) clearTimeout(pdfReadyTimeout);
+  pdfReadyTimeout = null;
+  pdfReadyResolver?.();
+  pdfReadyResolver = null;
+  pdfReadyRejecter = null;
+};
+
+const waitForPreviewRender = async () => {
+  await nextTick();
+  await new Promise((resolve, reject) => {
+    pdfReadyResolver = resolve;
+    pdfReadyRejecter = reject;
+    pdfReadyTimeout = setTimeout(() => {
+      pdfReadyResolver = null;
+      pdfReadyRejecter = null;
+      reject(new Error('预览渲染超时，请减少单次导出的图片或曲谱数量'));
+    }, 15000);
+  });
+};
+
+const handleExportAll = async command => {
+  if (noteStore.notes.length === 0) {
+    ElMessage.warning('当前没有笔记可以导出');
+    return;
+  }
+
+  busyAction.value = `export-${command}`;
+  try {
+    if (command === 'md') {
+      await exportAllMarkdown(noteStore.notes);
+      ElMessage.success('Markdown 压缩包已生成');
+      return;
+    }
+
     isRenderingAll.value = true;
-    setTimeout(async () => {
-      try {
-        if (allNotesPdfRef.value) {
-          await exportToPdf(allNotesPdfRef.value, '吉他学习笔记_全集');
-          ElMessage.success('全集 PDF 导出成功！');
-        }
-      } catch (error) {
-        ElMessage.error('全集 PDF 导出失败');
-      } finally {
-        isRenderingAll.value = false;
-      }
-    }, 1500); 
+    await waitForPreviewRender();
+    await exportToPdf(allNotesPdfRef.value, '吉他学习笔记_全集');
+    ElMessage.success('全集 PDF 导出成功');
+  } catch (error) {
+    ElMessage.error(error.message || '导出失败，请重试');
+  } finally {
+    if (pdfReadyTimeout) clearTimeout(pdfReadyTimeout);
+    pdfReadyTimeout = null;
+    pdfReadyResolver = null;
+    pdfReadyRejecter = null;
+    isRenderingAll.value = false;
+    busyAction.value = '';
   }
 };
+
+onBeforeUnmount(() => {
+  stopDrag();
+  if (pdfReadyTimeout) clearTimeout(pdfReadyTimeout);
+  pdfReadyRejecter?.(new Error('导出已取消'));
+  pdfReadyResolver = null;
+  pdfReadyRejecter = null;
+});
 </script>
 
 <style scoped>
-.app-sidebar { display: flex; flex-direction: column; height: 100vh; background-color: var(--el-bg-color); border-right: 1px solid var(--el-border-color); position: relative; flex-shrink: 0; }
-.sidebar-header { padding: 16px; border-bottom: 1px solid var(--el-border-color-light); display: flex; flex-direction: column; gap: 12px; }
-.header-actions { display: flex; gap: 8px; }
-.new-btn { flex: 1; }
-/* 统一了小方块按钮的尺寸 */
-.action-btn { width: 40px; padding: 8px; }
-.filter-group { display: flex; justify-content: center; width: 100%; }
-.filter-group :deep(.el-radio-button__inner) { width: 100%; }
-.resize-handle { position: absolute; top: 0; right: -3px; width: 6px; height: 100%; cursor: col-resize; z-index: 10; background-color: transparent; }
-.resize-handle:hover, .resize-handle:active { background-color: var(--el-color-warning); opacity: 0.5; }
+.app-sidebar {
+  position: relative;
+  z-index: 40;
+  display: flex;
+  flex: 0 0 var(--sidebar-width);
+  flex-direction: column;
+  width: var(--sidebar-width);
+  height: 100dvh;
+  border-right: 1px solid var(--app-border);
+  background: var(--app-surface);
+}
 
-.offscreen-render-container { position: fixed; left: -9999px; top: 0; width: 800px; height: 100vh; overflow: auto; z-index: -999; background: #f0f2f5; }
-.all-notes-paper { background: #ffffff; padding: 40px; color: #333; }
-.export-note-title { text-align: center; font-size: 28px; margin-bottom: 10px; color: #000; }
-.export-note-meta { text-align: center; font-size: 14px; color: #666; margin-bottom: 30px; padding-bottom: 20px; border-bottom: 2px dashed #eee; }
-.page-break { page-break-after: always; height: 60px; }
+.sidebar-header {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-bottom: 1px solid var(--app-border);
+}
+
+.brand-row,
+.header-actions,
+.sidebar-footer {
+  display: flex;
+  align-items: center;
+}
+
+.brand-row {
+  justify-content: space-between;
+}
+
+.app-name {
+  color: var(--app-text);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.app-subtitle,
+.local-label {
+  color: var(--app-text-muted);
+  font-size: 12px;
+}
+
+.header-actions {
+  gap: 8px;
+}
+
+.new-btn {
+  min-width: 0;
+  flex: 1;
+}
+
+.action-btn,
+.mobile-close {
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  padding: 0;
+}
+
+.mobile-close {
+  display: none;
+}
+
+.filter-group {
+  display: flex;
+  width: 100%;
+}
+
+.filter-group :deep(.el-radio-button) {
+  flex: 1;
+}
+
+.filter-group :deep(.el-radio-button__inner) {
+  width: 100%;
+}
+
+.sidebar-loading,
+.sidebar-error {
+  padding: 20px 16px;
+}
+
+.sidebar-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  color: var(--el-color-danger);
+  text-align: center;
+}
+
+.sidebar-footer {
+  justify-content: space-between;
+  min-height: 52px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--app-border);
+}
+
+.theme-button {
+  min-height: 36px;
+}
+
+.resize-handle {
+  position: absolute;
+  top: 0;
+  right: -6px;
+  z-index: 10;
+  width: 12px;
+  height: 100%;
+  cursor: col-resize;
+}
+
+.resize-handle:hover,
+.resize-handle:active {
+  background: color-mix(in srgb, var(--el-color-primary) 28%, transparent);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.offscreen-render-container {
+  position: fixed;
+  top: 0;
+  left: -10000px;
+  z-index: -1;
+  width: 800px;
+  background: #ffffff;
+}
+
+@media (max-width: 767px) {
+  .app-sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: min(88vw, 360px);
+    max-width: 360px;
+    transform: translateX(-102%);
+    transition: transform 200ms ease-out;
+    box-shadow: 8px 0 24px rgb(0 0 0 / 18%);
+  }
+
+  .app-sidebar.is-mobile-open {
+    transform: translateX(0);
+  }
+
+  .mobile-close {
+    display: inline-flex;
+  }
+
+  .resize-handle {
+    display: none;
+  }
+}
 </style>

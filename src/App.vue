@@ -1,4 +1,3 @@
-<!-- src/App.vue -->
 <template>
   <el-config-provider>
     <router-view />
@@ -6,22 +5,48 @@
 </template>
 
 <script setup>
-import { ElConfigProvider } from 'element-plus';
+import { useUiStore } from '@/stores/uiStore';
+
+useUiStore().initializeTheme();
 </script>
 
 <style>
-/* 全局样式重置 */
-html, body {
+html,
+body,
+#app {
   margin: 0;
-  padding: 0;
-  height: 100vh;
-  width: 100vw;
-  overflow: hidden; /* 防止出现全局滚动条，滚动在组件内部处理 */
-  font-family: 'Helvetica Neue', Helvetica, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Arial, sans-serif;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  min-width: 320px;
+  background: var(--app-bg);
+  color: var(--app-text);
+  font-family: Inter, 'Helvetica Neue', Helvetica, 'PingFang SC', 'Microsoft YaHei', Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
 * {
   box-sizing: border-box;
+  letter-spacing: 0;
+}
+
+:focus-visible {
+  outline: 3px solid var(--app-focus-ring);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 </style>
